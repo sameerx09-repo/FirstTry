@@ -163,6 +163,17 @@ pnpm build
 pnpm test:e2e
 ```
 
+### One-command acceptance run
+
+```powershell
+pnpm e2e:rentalflow          # full: deploy, review, publish, then play on the Android emulator
+pnpm e2e:rentalflow:deploy   # platform half only, a few seconds, no Android needed
+```
+
+`e2e:rentalflow` takes a mini-app project through the whole platform: it builds and deploys it with the CLI using a CI-style deploy token, has the moderator approve it, publishes it as the developer (and checks the deploy token cannot), then installs the debug host on the emulator and runs `RentalFlowTest` plus `LiveReloadTest` against it. It starts its own throwaway in-memory API on a free port and points the device at it with `adb reverse`, so it never touches your dev database or a running dev API, and it fails unless that API recorded runtime sessions of the exact version it deployed. If no device is ready it boots the project's headless emulator (several minutes the first time). Results are written to `output/e2e-rentalflow.json`.
+
+The project defaults to the sibling checkout `../RealEstateIntelligence/rentalflow/mobile-superapp`; override with `--rentalflow <dir>` or `RENTALFLOW_DIR`. Other flags: `--skip-build`, `--skip-android-build`, `--all-native`, `--no-emulator-start`, `--shutdown-emulator`, `--no-android`. The ADB helper's new `--class`, `--arg key=value` and `--api-port` options (used by this script) are also available on `pnpm android:test`. The run is not part of CI because it needs the sibling project and an emulator.
+
 Browser tests default to installed Microsoft Edge on this Windows machine. Elsewhere install Chromium with `pnpm exec playwright install chromium`, then set `PLAYWRIGHT_CHANNEL=chromium` before testing. Test pages use 127.0.0.1 consistently; do not mix guest cookies across localhost and 127.0.0.1.
 
 Run Android tests after the host/test APK builds with `pnpm android:test`. The existing `./scripts/test-android.ps1` delegates to the same ADB helper and accepts `-Serial` and `-AdbPort`. See docs/TEST_RESULTS.md for the exercised setup.

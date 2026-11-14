@@ -65,6 +65,10 @@ export function parseOptions(args, env = process.env) {
     command: args[0] ?? "help",
     serial: env.ANDROID_SERIAL,
     port: env.FIRSTTRY_ADB_PORT ?? "5039",
+    // Host port of the API; the device always reaches it on its own port 3001.
+    apiPort: env.FIRSTTRY_API_PORT ?? "3001",
+    testClass: undefined,
+    instrumentArgs: {},
     positional: [],
   };
   for (let i = 1; i < args.length; i++) {
@@ -73,6 +77,24 @@ export function parseOptions(args, env = process.env) {
       if (!args[i + 1] || args[i + 1].startsWith("--"))
         throw new Error(`Missing value for ${args[i]}`);
       options[key] = args[++i];
+    } else if (args[i] === "--api-port") {
+      if (!args[i + 1] || args[i + 1].startsWith("--"))
+        throw new Error("Missing value for --api-port");
+      options.apiPort = args[++i];
+    } else if (args[i] === "--class") {
+      const value = args[++i] ?? "";
+      if (!/^[A-Za-z][A-Za-z0-9_.#]*(,[A-Za-z][A-Za-z0-9_.#]*)*$/.test(value))
+        throw new Error("--class takes comma-separated test class names.");
+      options.testClass = value;
+    } else if (args[i] === "--arg") {
+      const [key, ...rest] = (args[++i] ?? "").split("=");
+      const value = rest.join("=");
+      if (
+        !/^[A-Za-z][A-Za-z0-9_]*$/.test(key) ||
+        !/^[A-Za-z0-9_.:-]*$/.test(value)
+      )
+        throw new Error("--arg takes key=value with simple characters.");
+      options.instrumentArgs[key] = value;
     } else if (args[i].startsWith("--"))
       throw new Error(`Unknown option ${args[i]}`);
     else options.positional.push(args[i]);
@@ -83,7 +105,29 @@ export function parseOptions(args, env = process.env) {
     Number(options.port) > 65535
   )
     throw new Error("ADB port must be between 1 and 65535.");
+  if (
+    !/^\d+$/.test(String(options.apiPort)) ||
+    Number(options.apiPort) < 1 ||
+    Number(options.apiPort) > 65535
+  )
+    throw new Error("API port must be between 1 and 65535.");
   return options;
+}
+
+/** Arguments for `am instrument`; the reserved `class` key cannot be passed via --arg. */
+export function instrumentCommand(options, host) {
+  const extra = Object.entries(options.instrumentArgs ?? {}).filter(
+    ([key]) => key !== "class",
+  );
+  return [
+    "shell",
+    "am",
+    "instrument",
+    "-w",
+    ...(options.testClass ? ["-e", "class", options.testClass] : []),
+    ...extra.flatMap(([key, value]) => ["-e", key, value]),
+    `${host}.test/androidx.test.runner.AndroidJUnitRunner`,
+  ];
 }
 
 export function validateAppLink(uri) {
@@ -238,8 +282,8 @@ export function main(args = process.argv.slice(2)) {
   };
   const reverse = () =>
     console.log(
-      device(["reverse", "tcp:3001", "tcp:3001"]) ||
-        "API tunnel: device port 3001 → host port 3001",
+      device(["reverse", "tcp:3001", `tcp:${options.apiPort}`]) ||
+        `API tunnel: device port 3001 → host port ${options.apiPort}`,
     );
   const launch = () => {
     const output = device([
@@ -304,16 +348,7 @@ export function main(args = process.argv.slice(2)) {
       const reset = device(["shell", "pm", "clear", host]);
       if (reset.trim() !== "Success")
         throw new Error(`Test host reset failed: ${reset}`);
-      const report = device(
-        [
-          "shell",
-          "am",
-          "instrument",
-          "-w",
-          `${host}.test/androidx.test.runner.AndroidJUnitRunner`,
-        ],
-        600000,
-      );
+      const report = device(instrumentCommand(options, host), 600000);
       mkdirSync(join(root, "output"), { recursive: true });
       writeFileSync(join(root, "output/android-instrumentation.txt"), report);
       console.log(report);

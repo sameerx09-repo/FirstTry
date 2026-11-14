@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   instrumentationPassed,
+  instrumentCommand,
   parseDevices,
   parseOptions,
   selectDevice,
@@ -39,7 +40,15 @@ test("options honor explicit serial and port over environment and reject malform
       ANDROID_SERIAL: "other",
       FIRSTTRY_ADB_PORT: "5039",
     }),
-    { command: "run", serial: "phone", port: "5038", positional: [] },
+    {
+      command: "run",
+      serial: "phone",
+      port: "5038",
+      apiPort: "3001",
+      testClass: undefined,
+      instrumentArgs: {},
+      positional: [],
+    },
   );
   assert.equal(parseOptions(["devices"], {}).port, "5039");
   for (const args of [
@@ -110,4 +119,59 @@ test("local emulator aliases count as one device while unrelated phones remain a
       ]),
     /Multiple/,
   );
+});
+
+test("instrumentation can target classes and pass simple arguments, and the API tunnel port is validated", () => {
+  const options = parseOptions(
+    [
+      "test",
+      "--class",
+      "app.firsttry.host.RentalFlowTest,app.firsttry.host.LiveReloadTest",
+      "--arg",
+      "requireRentalflow=true",
+      "--api-port",
+      "49321",
+    ],
+    {},
+  );
+  assert.equal(options.apiPort, "49321");
+  assert.deepEqual(instrumentCommand(options, "app.firsttry.host"), [
+    "shell",
+    "am",
+    "instrument",
+    "-w",
+    "-e",
+    "class",
+    "app.firsttry.host.RentalFlowTest,app.firsttry.host.LiveReloadTest",
+    "-e",
+    "requireRentalflow",
+    "true",
+    "app.firsttry.host.test/androidx.test.runner.AndroidJUnitRunner",
+  ]);
+  assert.equal(parseOptions(["test"], {}).apiPort, "3001");
+  assert.equal(
+    parseOptions(["test"], { FIRSTTRY_API_PORT: "4000" }).apiPort,
+    "4000",
+  );
+  // The default command is unchanged when nothing is requested.
+  assert.deepEqual(
+    instrumentCommand(parseOptions(["test"], {}), "app.firsttry.host").slice(
+      0,
+      4,
+    ),
+    ["shell", "am", "instrument", "-w"],
+  );
+  for (const args of [
+    ["test", "--api-port", "0"],
+    ["test", "--api-port", "http"],
+    ["test", "--class", "x; reboot"],
+    ["test", "--class"],
+    ["test", "--arg", "bad key=1"],
+    ["test", "--arg", "k=a b"],
+    ["test", "--arg", "k=$(id)"],
+  ])
+    assert.throws(() => parseOptions(args, {}), undefined, args.join(" "));
+  // A caller cannot smuggle a second class selector through --arg.
+  const sneaky = parseOptions(["test", "--arg", "class=evil.Test"], {});
+  assert.equal(instrumentCommand(sneaky, "h").includes("evil.Test"), false);
 });

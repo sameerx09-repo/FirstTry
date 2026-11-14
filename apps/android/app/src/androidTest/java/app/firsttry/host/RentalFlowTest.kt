@@ -59,7 +59,12 @@ class RentalFlowTest {
             rule.onNodeWithText("I'm 18+ · Start exploring").performClick()
         rule.waitUntil(30000) { rule.onAllNodesWithText("Search mini-apps").fetchSemanticsNodes().isNotEmpty() }
         val available = runBlocking { runCatching { Api(rule.activity).request("/catalog/rentalflow") }.isSuccess }
-        assumeTrue("RentalFlow must be published on the configured local API", available)
+        // Orchestrated runs pass requireRentalflow=true so a missing app fails instead of skipping.
+        val required =
+            androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                .getString("requireRentalflow") == "true"
+        if (required) assertTrue("RentalFlow must be published on the configured local API", available)
+        else assumeTrue("RentalFlow must be published on the configured local API", available)
         openRentalFlow()
         evaluate("window.__rentalErrors=[];window.addEventListener('error',e=>window.__rentalErrors.push(e.message));")
         checkJs("location.origin.endsWith('.mini.firsttry.invalid')")
