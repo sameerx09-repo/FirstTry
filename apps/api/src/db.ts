@@ -21,15 +21,25 @@ export class Database {
         ? new Pool({ connectionString: process.env.DATABASE_URL })
         : new PGlite(memory ? undefined : resolve(root, ".local/postgres"));
     const db = new Database(driver);
+    const run = async (file: string) =>
+      db.exec(await readFile(resolve(root, "infra/migrations", file), "utf8"));
     for (const file of [
       "001_initial.sql",
       "002_tokens.sql",
       "003_dev_builds.sql",
-      "004_plans.sql",
     ])
-      await db.exec(
-        await readFile(resolve(root, "infra/migrations", file), "utf8"),
-      );
+      await run(file);
+    // Plans arrive on databases that already hold the seeded catalogue: the first time the
+    // column is added, FirstTry Studio (which owns that catalogue) becomes premium once.
+    const hadPlans =
+      (
+        await db.query(
+          "SELECT 1 FROM information_schema.columns WHERE table_name='users' AND column_name='plan'",
+        )
+      ).length > 0;
+    await run("004_plans.sql");
+    if (!hadPlans)
+      await db.query("UPDATE users SET plan='premium' WHERE id='dev-a'");
     return db;
   }
   async query<T extends Row = Row>(
