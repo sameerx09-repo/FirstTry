@@ -37,6 +37,13 @@ const fail = (
 ): never => {
   throw new HttpError(status, message, extra);
 };
+// A feature the developer's plan does not include: 403 with the feature name.
+const featureUnavailable = (plan: string, feature: keyof Entitlements) =>
+  fail(
+    403,
+    `Not available on the ${plan} plan: ${feature}. Upgrade your plan to use it.`,
+    { code: "plan_feature", feature, plan },
+  );
 // Plan limit reached: 403 with the limit name so clients can explain it.
 const quotaExceeded = (plan: string, limit: keyof Entitlements, max: number) =>
   fail(
@@ -1004,15 +1011,17 @@ export async function createApp(
     return { paused: true };
   });
   app.get("/api/v1/developer/apps/:id/analytics", async (req) => {
-    await own(req, id(req), CLI);
+    const { u } = await own(req, id(req), CLI);
+    const days = entitlementsFor(u.plan).analyticsRetentionDays;
     return {
+      retentionDays: days,
       versions: await db.query(
-        "SELECT v.id,v.semver,count(DISTINCT s.id)::int starts,count(DISTINCT s.subject)::int users,count(DISTINCT e.id) FILTER(WHERE e.name IN('round_completed','task_completed'))::int completions FROM versions v LEFT JOIN sessions s ON s.version_id=v.id AND s.preview=false LEFT JOIN events e ON e.session_id=s.id WHERE v.app_id=$1 GROUP BY v.id,v.semver ORDER BY v.semver",
-        [id(req)],
+        "SELECT v.id,v.semver,count(DISTINCT s.id)::int starts,count(DISTINCT s.subject)::int users,count(DISTINCT e.id) FILTER(WHERE e.name IN('round_completed','task_completed'))::int completions FROM versions v LEFT JOIN sessions s ON s.version_id=v.id AND s.preview=false AND s.created_at>now()-make_interval(days=>$2::int) LEFT JOIN events e ON e.session_id=s.id WHERE v.app_id=$1 GROUP BY v.id,v.semver ORDER BY v.semver",
+        [id(req), days],
       ),
       feedback: await db.query(
-        "SELECT rating,count(*)::int count FROM feedback WHERE app_id=$1 GROUP BY rating",
-        [id(req)],
+        "SELECT rating,count(*)::int count FROM feedback WHERE app_id=$1 AND created_at>now()-make_interval(days=>$2::int) GROUP BY rating",
+        [id(req), days],
       ),
     };
   });
@@ -1023,10 +1032,41 @@ export async function createApp(
       [id(req)],
     );
   });
+  // Premium: every comment as CSV. Free-text comes from strangers, so cells that a spreadsheet
+  // would read as formulas are neutralised.
+  app.get("/api/v1/developer/apps/:id/feedback.csv", async (req, reply) => {
+    const { u, a } = await own(req, id(req), CLI);
+    if (!entitlementsFor(u.plan).feedbackExport)
+      featureUnavailable(u.plan, "feedbackExport");
+    const rows = await db.query(
+      "SELECT created_at,rating,body,version_id FROM feedback WHERE app_id=$1 ORDER BY created_at DESC",
+      [a.id],
+    );
+    const cell = (v: unknown) => {
+      let s = v instanceof Date ? v.toISOString() : String(v ?? "");
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+      return '"' + s.replaceAll('"', '""') + '"';
+    };
+    const csv =
+      "created_at,rating,comment,version_id\r\n" +
+      rows
+        .map((r) =>
+          [r.created_at, r.rating, r.body, r.version_id].map(cell).join(","),
+        )
+        .join("\r\n") +
+      "\r\n";
+    return reply
+      .header("Content-Type", "text/csv; charset=utf-8")
+      .header(
+        "Content-Disposition",
+        `attachment; filename="${a.slug}-feedback.csv"`,
+      )
+      .send(csv);
+  });
   app.get("/api/v1/admin/reviews", async (req) => {
     await user(req, "admin");
     return db.query(
-      "SELECT v.id,v.app_id,v.semver,v.review_status,v.review_reason,v.manifest,a.title,u.name creator FROM versions v JOIN apps a ON a.id=v.app_id JOIN users u ON u.id=a.developer_id WHERE v.review_status IN('pending','rejected') ORDER BY v.created_at DESC",
+      "SELECT v.id,v.app_id,v.semver,v.review_status,v.review_reason,v.manifest,a.title,u.name creator,(u.plan='premium') priority FROM versions v JOIN apps a ON a.id=v.app_id JOIN users u ON u.id=a.developer_id WHERE v.review_status IN('pending','rejected') ORDER BY (u.plan='premium') DESC,v.created_at DESC",
     );
   });
   app.post("/api/v1/admin/reviews/:id/decision", async (req) => {

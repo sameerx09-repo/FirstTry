@@ -13,6 +13,14 @@ export type Entitlements = {
   versionsKept: number;
   /** Throwaway live-reload builds kept per app; the oldest are pruned. */
   devBuildsKept: number;
+  /** How far back the developer dashboard's analytics and feedback counts reach. */
+  analyticsRetentionDays: number;
+  /** Moderators see priority submissions first. Same review criteria, only the queue order differs. */
+  reviewPriority: boolean;
+  /** Download feedback as CSV. */
+  feedbackExport: boolean;
+  /** Outbound network for mini-apps (bring your own backend). null = none. */
+  network: { maxDomains: number } | null;
 };
 
 export const entitlementsByPlan: Record<Plan, Entitlements> = {
@@ -21,12 +29,20 @@ export const entitlementsByPlan: Record<Plan, Entitlements> = {
     maxBundleBytes: 2 * 1024 * 1024,
     versionsKept: 20,
     devBuildsKept: 10,
+    analyticsRetentionDays: 7,
+    reviewPriority: false,
+    feedbackExport: false,
+    network: null,
   },
   premium: {
     maxApps: 25,
     maxBundleBytes: 10 * 1024 * 1024,
     versionsKept: 100,
     devBuildsKept: 50,
+    analyticsRetentionDays: 90,
+    reviewPriority: true,
+    feedbackExport: true,
+    network: { maxDomains: 3 },
   },
 };
 
