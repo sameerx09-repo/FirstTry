@@ -67,7 +67,7 @@ const tsx = resolve(
 );
 const adbPort = process.env.FIRSTTRY_ADB_PORT ?? "5039";
 const NATIVE_CLASSES =
-  "app.firsttry.host.RentalFlowTest,app.firsttry.host.LiveReloadTest";
+  "app.firsttry.host.RentalFlowTest,app.firsttry.host.LiveReloadTest,app.firsttry.host.NetworkAllowlistTest";
 
 type Result = {
   name: string;
@@ -445,9 +445,9 @@ async function main() {
         );
       }
       const count = Number(ok[1]);
-      if (!flag("--all-native") && count < 5)
+      if (!flag("--all-native") && count < 7)
         throw new Error(
-          `Only ${count} native tests ran; expected RentalFlow (4) + live reload (1).`,
+          `Only ${count} native tests ran; expected RentalFlow (4) + live reload (1) + network allowlist (2).`,
         );
       facts.nativeTests = count;
       // Prove the device really used THIS throwaway API (a dev API may also be listening

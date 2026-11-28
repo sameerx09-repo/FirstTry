@@ -126,6 +126,14 @@ fun MiniRuntime(
     var view by remember { mutableStateOf<WebView?>(null) }
     val nonce = remember(loaded) { UUID.randomUUID().toString() }
     val origin = loaded.grant.getString("origin")
+    // Hosts from the signature-verified grant; empty for offline mini-apps.
+    val netHosts =
+        remember(loaded) {
+            val raw = loaded.grant.optJSONArray("allowedDomains")
+            RuntimePolicy.validHosts(
+                if (raw == null) emptyList() else (0 until raw.length()).map { raw.optString(it) }
+            )
+        }
     val disposed = remember(loaded) { java.util.concurrent.atomic.AtomicBoolean(false) }
     LaunchedEffect(loaded) {
         while (isActive) {
@@ -247,8 +255,13 @@ fun MiniRuntime(
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest,
-                        ): WebResourceResponse {
-                            if (!RuntimePolicy.permits(request.url.toString(), origin))
+                        ): WebResourceResponse? {
+                            if (!RuntimePolicy.permits(request.url.toString(), origin)) {
+                                // fetch() to a declared backend goes out normally; page loads never do.
+                                if (!request.isForMainFrame &&
+                                    RuntimePolicy.permitsNetwork(request.url.toString(), netHosts)
+                                )
+                                    return null
                                 return WebResourceResponse(
                                     "text/plain",
                                     "UTF-8",
@@ -257,6 +270,7 @@ fun MiniRuntime(
                                     mapOf("Cache-Control" to "no-store"),
                                     ByteArrayInputStream(ByteArray(0)),
                                 )
+                            }
                             val path = request.url.path!!.trimStart('/')
                             val bytes =
                                 loaded.files[path]
@@ -284,8 +298,7 @@ fun MiniRuntime(
                                 200,
                                 "OK",
                                 mapOf(
-                                    "Content-Security-Policy" to
-                                        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+                                    "Content-Security-Policy" to RuntimePolicy.csp(netHosts),
                                     "X-Content-Type-Options" to "nosniff",
                                     "Cache-Control" to "no-store",
                                 ),
@@ -308,7 +321,16 @@ fun MiniRuntime(
                             error: android.net.http.SslError?,
                         ) {
                             handler.cancel()
-                            currentError("Secure connection failed")
+                            // A bad certificate on a declared backend only fails that request (the
+                            // app sees a network error); anything else ends the session as before.
+                            val host =
+                                try {
+                                    error?.url?.let { java.net.URI(it).host }
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            if (host == null || host !in netHosts)
+                                currentError("Secure connection failed")
                         }
                     }
                 if (
