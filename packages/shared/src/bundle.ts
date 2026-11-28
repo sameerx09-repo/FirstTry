@@ -2,6 +2,19 @@ import { unzipSync } from "fflate";
 import { createHash } from "node:crypto";
 import { manifestSchema } from "./index.js";
 const sha = (v: Uint8Array) => createHash("sha256").update(v).digest("hex");
+// Every absolute URL in the text must be https/wss to a declared host. Matching the whole host
+// (up to / ? # : whitespace or a quote) rejects look-alikes such as api.x.co.evil.com or x.co@evil.com.
+function onlyAllowedUrls(content: string, allowed: Set<string>) {
+  for (const m of content.matchAll(
+    /\b([a-z][a-z0-9+.-]*):\/\/([^/?#:\s"'`<>)]*)/gi,
+  )) {
+    const scheme = m[1].toLowerCase();
+    if (!["http", "https", "ws", "wss"].includes(scheme)) continue;
+    if (scheme !== "https" && scheme !== "wss") return false;
+    if (!allowed.has(m[2].toLowerCase())) return false;
+  }
+  return true;
+}
 export function validateBundle(zip: Uint8Array) {
   if (zip.length > 2 * 1024 * 1024)
     throw new Error("Bundle exceeds 2 MB compressed");
@@ -39,13 +52,21 @@ export function validateBundle(zip: Uint8Array) {
   const manifest = manifestSchema.parse(
     JSON.parse(Buffer.from(files["manifest.json"]).toString()),
   );
+  const allowed = new Set(manifest.network.allowedDomains);
   for (const [name, bytes] of Object.entries(files))
     if (/\.(html|js|css|svg)$/.test(name)) {
       const content = Buffer.from(bytes).toString();
+      // fetch/WebSocket and links to the declared hosts are allowed only when the manifest lists
+      // domains (whether the plan permits that is the API's check). This scan is best effort: the
+      // runtime CSP and the host's request filter are what actually stop anything not on the list.
       if (
-        /\beval\s*\(|new\s+Function\b|\bimport\s*\(|https?:\/\/|\b(?:fetch|WebSocket|XMLHttpRequest|Worker|importScripts)\s*\(|\son\w+\s*=|<\s*(?:iframe|object|embed|base)\b|javascript:/i.test(
-          content,
-        )
+        allowed.size
+          ? /\beval\s*\(|new\s+Function\b|\bimport\s*\(|\b(?:XMLHttpRequest|Worker|importScripts)\s*\(|\son\w+\s*=|<\s*(?:iframe|object|embed|base)\b|javascript:/i.test(
+              content,
+            ) || !onlyAllowedUrls(content, allowed)
+          : /\beval\s*\(|new\s+Function\b|\bimport\s*\(|https?:\/\/|\b(?:fetch|WebSocket|XMLHttpRequest|Worker|importScripts)\s*\(|\son\w+\s*=|<\s*(?:iframe|object|embed|base)\b|javascript:/i.test(
+              content,
+            )
       )
         throw new Error(`Disallowed code or network reference in ${name}`);
       if (

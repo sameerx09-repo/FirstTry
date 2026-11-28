@@ -564,6 +564,25 @@ export async function createApp(
       [await subject(req)],
     ),
   );
+  // The hosts a session may call. Checked against the developer's current plan every time a grant
+  // is issued or renewed, so a lapsed plan stops the network at the next renewal (<= 2 minutes).
+  async function grantDomains(manifest: Row, appId: string) {
+    const domains: string[] = manifest.network?.allowedDomains ?? [];
+    if (!domains.length) return [];
+    const owner = (
+      await db.query(
+        "SELECT u.plan FROM apps a JOIN users u ON u.id=a.developer_id WHERE a.id=$1",
+        [appId],
+      )
+    )[0];
+    if (!entitlementsFor(owner?.plan).network)
+      fail(
+        403,
+        "This mini-app needs network access, which its developer's plan does not include",
+        { code: "plan_feature", feature: "network" },
+      );
+    return domains;
+  }
   app.post("/api/v1/sessions", async (req) => {
     const who = await subject(req);
     const body = z
@@ -612,6 +631,7 @@ export async function createApp(
       preview: body.preview,
       dev: v.dev === true,
       capabilities: v.manifest.capabilities,
+      allowedDomains: await grantDomains(v.manifest, body.appId),
     };
     return {
       ...keys.seal(payload),
@@ -673,6 +693,7 @@ export async function createApp(
       keyId: keys.keyId,
       preview: s.preview,
       capabilities: v.manifest.capabilities,
+      allowedDomains: await grantDomains(v.manifest, s.app_id),
     };
     return { ...keys.seal(grant), ...grant };
   });
@@ -866,6 +887,12 @@ export async function createApp(
     }
     if (bundle!.manifest.id !== a.slug)
       fail(400, "Manifest id must match app slug");
+    const domains = bundle!.manifest.network.allowedDomains;
+    if (domains.length) {
+      if (!limits.network) featureUnavailable(u.plan, "network");
+      else if (domains.length > limits.network.maxDomains)
+        quotaExceeded(u.plan, "network", limits.network.maxDomains);
+    }
     if (!body.dev) {
       const kept = Number(
         (

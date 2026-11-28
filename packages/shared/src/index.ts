@@ -1,5 +1,22 @@
 import { z } from "zod";
 export const categories = ["games", "fun", "creative", "utility"] as const;
+// A backend host a mini-app may call: a plain lowercase DNS name. No wildcards, ports, paths,
+// IP addresses or reserved/internal names. The plan decides how many a developer may list.
+const reservedTlds =
+  /\.(invalid|local|localhost|internal|test|example|onion|lan|home|corp)$/;
+export const domainSchema = z
+  .string()
+  .max(253)
+  .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/)
+  .refine((d) => !reservedTlds.test(d), "Reserved or internal domain");
+export const MAX_DOMAINS = 5; // hard ceiling for every plan
+/** Content-Security-Policy for a mini-app; connect-src is the only part that varies. */
+export function cspFor(allowedDomains: readonly string[] = []) {
+  const connect = allowedDomains.length
+    ? allowedDomains.flatMap((d) => [`https://${d}`, `wss://${d}`]).join(" ")
+    : "'none'";
+  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ${connect}; font-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'`;
+}
 export const manifestSchema = z
   .object({
     id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/),
@@ -17,7 +34,14 @@ export const manifestSchema = z
       )
       .max(4)
       .default([]),
-    network: z.object({ allowedDomains: z.array(z.string()).max(0) }).strict(),
+    network: z
+      .object({
+        allowedDomains: z
+          .array(domainSchema)
+          .max(MAX_DOMAINS)
+          .refine((a) => new Set(a).size === a.length, "Duplicate domain"),
+      })
+      .strict(),
     assets: z
       .object({ icon: z.string().optional(), cover: z.string().optional() })
       .default({}),
