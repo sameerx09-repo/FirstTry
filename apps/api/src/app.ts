@@ -10,6 +10,7 @@ import {
   eventSchema,
   canTransition,
 } from "@firsttry/shared";
+import { entitlementsFor, type Entitlements } from "@firsttry/shared/plans";
 import { Database, type Row } from "./db.js";
 import {
   BundleStore,
@@ -24,19 +25,30 @@ class HttpError extends Error {
   constructor(
     public statusCode: number,
     message: string,
+    public extra: Record<string, unknown> = {},
   ) {
     super(message);
   }
 }
-const fail = (status: number, message: string): never => {
-  throw new HttpError(status, message);
+const fail = (
+  status: number,
+  message: string,
+  extra?: Record<string, unknown>,
+): never => {
+  throw new HttpError(status, message, extra);
 };
+// Plan limit reached: 403 with the limit name so clients can explain it.
+const quotaExceeded = (plan: string, limit: keyof Entitlements, max: number) =>
+  fail(
+    403,
+    `Plan limit reached (${plan}): ${limit} is ${max}. Upgrade your plan or remove something first.`,
+    { code: "quota_exceeded", limit, max, plan },
+  );
 type TokenScope = "cli" | "deploy";
 // cli tokens act as the developer; deploy tokens (CI) can only create previews
 // and request review. Publishing, pausing and analytics need cli or a session.
 const DEPLOY: TokenScope[] = ["cli", "deploy"];
 const CLI: TokenScope[] = ["cli"];
-const DEV_BUILDS_KEPT = 20;
 const DEVICE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const redact = (s: string) =>
   s
@@ -175,9 +187,10 @@ export async function createApp(
         .send({ error: "This identifier or version already exists" });
     const status =
       error.statusCode ?? (/^[A-Z0-9]{5}$/.test(error.code ?? "") ? 500 : 400);
-    reply
-      .code(status)
-      .send({ error: status >= 500 ? "Internal server error" : error.message });
+    reply.code(status).send({
+      error: status >= 500 ? "Internal server error" : error.message,
+      ...(status < 500 && error instanceof HttpError ? error.extra : {}),
+    });
   });
   app.addHook("onClose", async () => db.close());
   app.get("/api/v1/health", async () => ({
@@ -782,9 +795,35 @@ export async function createApp(
       [(await user(req, "developer", DEPLOY)).id],
     ),
   );
+  // The developer's plan, its limits and current usage.
+  app.get("/api/v1/developer/plan", async (req) => {
+    const u = await user(req, "developer", DEPLOY);
+    const apps = Number(
+      (
+        await db.query("SELECT count(*) n FROM apps WHERE developer_id=$1", [
+          u.id,
+        ])
+      )[0].n,
+    );
+    return {
+      plan: u.plan,
+      entitlements: entitlementsFor(u.plan),
+      usage: { apps },
+    };
+  });
   app.post("/api/v1/developer/apps", async (req) => {
     const u = await user(req, "developer", DEPLOY);
     const body = listingSchema.parse(req.body);
+    const limits = entitlementsFor(u.plan);
+    const owned = Number(
+      (
+        await db.query("SELECT count(*) n FROM apps WHERE developer_id=$1", [
+          u.id,
+        ])
+      )[0].n,
+    );
+    if (owned >= limits.maxApps)
+      quotaExceeded(u.plan, "maxApps", limits.maxApps);
     const aid = randomUUID();
     await db.query(
       "INSERT INTO apps(id,developer_id,slug,title,summary,category) VALUES($1,$2,$3,$4,$5,$6)",
@@ -808,19 +847,35 @@ export async function createApp(
         dev: z.boolean().default(false),
       })
       .parse(req.body);
+    const limits = entitlementsFor(u.plan);
+    const zipBytes = Buffer.from(body.zipBase64, "base64");
+    if (zipBytes.length > limits.maxBundleBytes)
+      quotaExceeded(u.plan, "maxBundleBytes", limits.maxBundleBytes);
     let bundle;
     try {
-      bundle = validateBundle(Buffer.from(body.zipBase64, "base64"));
+      bundle = validateBundle(zipBytes);
     } catch (e: any) {
       fail(400, e.message);
     }
     if (bundle!.manifest.id !== a.slug)
       fail(400, "Manifest id must match app slug");
-    await store.put(bundle!.hash, Buffer.from(body.zipBase64, "base64"));
+    if (!body.dev) {
+      const kept = Number(
+        (
+          await db.query(
+            "SELECT count(*) n FROM versions WHERE app_id=$1 AND dev=false",
+            [a.id],
+          )
+        )[0].n,
+      );
+      if (kept >= limits.versionsKept)
+        quotaExceeded(u.plan, "versionsKept", limits.versionsKept);
+    }
+    await store.put(bundle!.hash, zipBytes);
     const vid = randomUUID();
     if (body.dev) {
       // Dev builds are throwaway previews for live reload: mutable-by-replacement,
-      // never reviewable or publishable, and only the newest DEV_BUILDS_KEPT are kept.
+      // never reviewable or publishable, and only the newest limits.devBuildsKept are kept.
       const newest = (
         await db.query(
           "SELECT id,bundle_hash FROM versions WHERE app_id=$1 AND dev=true ORDER BY created_at DESC,id LIMIT 1",
@@ -849,7 +904,7 @@ export async function createApp(
         const old = (
           await tx.query(
             "SELECT id FROM versions WHERE app_id=$1 AND dev=true ORDER BY created_at DESC,id OFFSET $2",
-            [a.id, DEV_BUILDS_KEPT],
+            [a.id, limits.devBuildsKept],
           )
         ).map((r) => r.id);
         for (const stale of old) {

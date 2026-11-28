@@ -11,15 +11,22 @@ import { resolve } from "node:path";
 import { root } from "./db.js";
 export const localPassword = "FirstTry-local-2026!";
 export async function seed(db: Database, store: BundleStore) {
-  for (const [id, email, name, role] of [
-    ["dev-a", "developer@firsttry.local", "FirstTry Studio", "developer"],
-    ["dev-b", "other@firsttry.local", "Other Studio", "developer"],
-    ["admin", "admin@firsttry.local", "Local Moderator", "admin"],
-    ["consumer", "consumer@firsttry.local", "Explorer", "consumer"],
+  // FirstTry Studio owns the seeded catalogue (more apps than the free cap) so it is premium; Other Studio is free.
+  for (const [id, email, name, role, plan] of [
+    [
+      "dev-a",
+      "developer@firsttry.local",
+      "FirstTry Studio",
+      "developer",
+      "premium",
+    ],
+    ["dev-b", "other@firsttry.local", "Other Studio", "developer", "free"],
+    ["admin", "admin@firsttry.local", "Local Moderator", "admin", "free"],
+    ["consumer", "consumer@firsttry.local", "Explorer", "consumer", "free"],
   ])
     await db.query(
-      "INSERT INTO users(id,email,name,role,password_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING",
-      [id, email, name, role, passwordHash(localPassword)],
+      "INSERT INTO users(id,email,name,role,password_hash,plan) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(id) DO NOTHING",
+      [id, email, name, role, passwordHash(localPassword), plan],
     );
   const catalog = [
     [

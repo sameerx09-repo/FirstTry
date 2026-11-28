@@ -25,6 +25,7 @@ export class Database {
       "001_initial.sql",
       "002_tokens.sql",
       "003_dev_builds.sql",
+      "004_plans.sql",
     ])
       await db.exec(
         await readFile(resolve(root, "infra/migrations", file), "utf8"),

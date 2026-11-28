@@ -190,7 +190,7 @@ describe("dev builds", () => {
     ).toBe(404);
   });
 
-  it("keeps only the newest 20 builds and prunes their sessions", async () => {
+  it("keeps only the newest builds the plan allows (premium: 50) and prunes their sessions", async () => {
     const oldest = (await upload("prune oldest", true)).data;
     const session = await call(
       "/sessions",
@@ -199,14 +199,14 @@ describe("dev builds", () => {
       dev,
     );
     expect(session.status).toBe(200);
-    for (let i = 0; i < 24; i++) await upload("bulk " + i, true);
+    for (let i = 0; i < 54; i++) await upload("bulk " + i, true);
     const count = async (sql: string) =>
       Number((await system.db.query(sql, [appId]))[0].n);
     expect(
       await count(
         "SELECT count(*) n FROM versions WHERE app_id=$1 AND dev=true",
       ),
-    ).toBe(20);
+    ).toBe(50);
     expect(
       await count(
         "SELECT count(*) n FROM sessions WHERE app_id=$1 AND version_id NOT IN(SELECT id FROM versions WHERE app_id=$1)",
